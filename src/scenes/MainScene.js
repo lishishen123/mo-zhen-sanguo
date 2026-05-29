@@ -30,7 +30,10 @@ const COLOR_HP_HIGH   = 0x4CAF50;   // 血条高（>50%）
 const COLOR_HP_MID    = 0xFF9800;   // 血条中（25~50%）
 const COLOR_HP_LOW       = 0xF44336;   // 血条低（<25%）
 const COLOR_MOVE_RANGE   = 0x4DD0E1;   // 淡青色（可移动范围）
-const COLOR_MOVE_BORDER  = 0x26C6DA;   // 移动范围边框
+const COLOR_MOVE_BORDER    = 0x26C6DA;   // 移动范围边框
+const COLOR_ATTACK_RANGE   = 0xFFCDD2;   // 淡红色（攻击范围）
+const COLOR_ATTACK_BORDER  = 0xE57373;   // 攻击范围边框
+const COLOR_ATTACK_TARGET  = 0xFF4444;   // 可攻击目标标记
 
 // ============================================================
 //  单位圆半径
@@ -133,8 +136,10 @@ export default class MainScene extends Phaser.Scene {
       },
     ];
 
-    this.selectedUnit = null;       // 当前选中的单位
-    this.selectedMoveCells = null;  // 当前选中单位的可移动格子列表
+    this.selectedUnit = null;        // 当前选中的单位
+    this.selectedMoveCells = null;   // 当前选中单位的可移动格子列表
+    this.selectedAttackCells = null; // 当前选中单位的攻击范围格子列表
+    this.attackTargetMarkers = null; // 可攻击目标的高亮标记（Graphics 数组）
   }
 
   // ==========================================================
@@ -250,6 +255,14 @@ export default class MainScene extends Phaser.Scene {
   }
 
   // ==========================================================
+  //  判断某个格子是否在当前单位的攻击范围内
+  // ==========================================================
+  isCellInAttackRange(col, row) {
+    if (!this.selectedAttackCells) return false;
+    return this.selectedAttackCells.some(c => c.col === col && c.row === row);
+  }
+
+  // ==========================================================
   //  BFS 广度优先搜索 —— 计算单位可移动范围
   //
   //  思路：
@@ -325,6 +338,202 @@ export default class MainScene extends Phaser.Scene {
     if (this.moveRangeGraphics) {
       this.moveRangeGraphics.destroy();
       this.moveRangeGraphics = null;
+    }
+  }
+
+  // ==========================================================
+  //  计算攻击范围（曼哈顿距离）
+  //
+  //  与移动范围不同，攻击范围不需要 BFS——
+  //  攻击箭矢可以越过障碍物，只看距离。
+  //  遍历棋盘上所有格子，曼哈顿距离在 [1, unit.range] 内
+  //  的格子都属于攻击范围。
+  // ==========================================================
+  calculateAttackRange(unit) {
+    const cells = [];
+
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const dist = Math.abs(c - unit.col) + Math.abs(r - unit.row);
+        if (dist >= 1 && dist <= unit.range) {
+          cells.push({ col: c, row: r });
+        }
+      }
+    }
+
+    return cells;
+  }
+
+  // ==========================================================
+  //  绘制攻击范围（淡红色半透明方块）
+  // ==========================================================
+  drawAttackRange(cells) {
+    this.clearAttackHighlights();
+
+    if (cells.length === 0) return;
+
+    this.attackRangeGraphics = this.add.graphics();
+
+    for (const { col, row } of cells) {
+      const { x, y } = this.cellToPixel(col, row);
+
+      // 半透明填充
+      this.attackRangeGraphics.fillStyle(COLOR_ATTACK_RANGE, 0.35);
+      this.attackRangeGraphics.fillRect(x + 1, y + 1, CELL_SIZE - 2, CELL_SIZE - 2);
+
+      // 边框
+      this.attackRangeGraphics.lineStyle(1, COLOR_ATTACK_BORDER, 0.6);
+      this.attackRangeGraphics.strokeRect(x + 1, y + 1, CELL_SIZE - 2, CELL_SIZE - 2);
+    }
+  }
+
+  // ==========================================================
+  //  清除攻击范围
+  // ==========================================================
+  clearAttackHighlights() {
+    if (this.attackRangeGraphics) {
+      this.attackRangeGraphics.destroy();
+      this.attackRangeGraphics = null;
+    }
+  }
+
+  // ==========================================================
+  //  标记攻击范围内的敌方单位（红色外圈描边）
+  // ==========================================================
+  highlightAttackTargets(unit, attackCells) {
+    // 先清除旧标记
+    this.clearAttackTargetMarkers();
+
+    this.attackTargetMarkers = [];
+
+    for (const enemy of this.units) {
+      if (enemy.side !== 'enemy') continue;
+
+      // 判断敌方单位是否在攻击范围内
+      const inRange = attackCells.some(
+        c => c.col === enemy.col && c.row === enemy.row
+      );
+
+      if (inRange) {
+        // 在攻击范围内 → 画红色外圈
+        const g = this.add.graphics();
+        const { cx, cy } = this.cellCenter(enemy.col, enemy.row);
+        g.lineStyle(2.5, COLOR_ATTACK_TARGET);
+        g.strokeCircle(cx, cy, UNIT_RADIUS + 4);
+        this.attackTargetMarkers.push(g);
+      }
+    }
+  }
+
+  // ==========================================================
+  //  清除攻击目标标记
+  // ==========================================================
+  clearAttackTargetMarkers() {
+    if (this.attackTargetMarkers) {
+      this.attackTargetMarkers.forEach(g => g.destroy());
+      this.attackTargetMarkers = null;
+    }
+  }
+
+  // ==========================================================
+  //  显示可攻击目标信息（底部）
+  // ==========================================================
+  //  伤害计算：攻击力 - 防御力，最低 1 点
+  // ==========================================================
+  calculateDamage(attacker, defender) {
+    const raw = attacker.atk - defender.def;
+    return Math.max(1, raw);
+  }
+
+  // ==========================================================
+  //  命中闪烁效果：目标单位白色→红色快速双闪
+  // ==========================================================
+  playHitEffect(unit) {
+    const { cx, cy } = this.cellCenter(unit.col, unit.row);
+
+    // 第一闪：白色亮圈
+    const flash1 = this.add.graphics();
+    flash1.fillStyle(0xFFFFFF, 0.7);
+    flash1.fillCircle(cx, cy, UNIT_RADIUS + 3);
+
+    this.time.delayedCall(80, () => {
+      flash1.destroy();
+
+      // 第二闪：红色圈
+      const flash2 = this.add.graphics();
+      flash2.fillStyle(0xFF4444, 0.5);
+      flash2.fillCircle(cx, cy, UNIT_RADIUS + 3);
+
+      this.time.delayedCall(80, () => {
+        flash2.destroy();
+      });
+    });
+  }
+
+  // ==========================================================
+  //  移除死亡单位
+  // ==========================================================
+  removeDeadUnit(unit) {
+    const idx = this.units.indexOf(unit);
+    if (idx !== -1) {
+      this.units.splice(idx, 1);
+    }
+  }
+
+  // ==========================================================
+  //  执行攻击
+  //
+  //  流程：
+  //    计算伤害 → 扣血 → 命中特效 → 检查死亡 →
+  //    重绘单位 → 清除选中 → 显示战斗结果
+  // ==========================================================
+  attackUnit(attacker, defender) {
+    // ① 计算伤害并扣血
+    const damage = this.calculateDamage(attacker, defender);
+    defender.hp = Math.max(0, defender.hp - damage);
+    const isDead = defender.hp <= 0;
+
+    // ② 播放命中特效
+    this.playHitEffect(defender);
+
+    // ③ 死亡移除
+    if (isDead) {
+      this.removeDeadUnit(defender);
+    }
+
+    // ④ 重绘单位（HP 条更新 / 死亡单位消失）
+    this.clearUnitHighlight();
+    this.drawUnits();
+
+    // ⑤ 清除所有选中和范围
+    this.deselectUnit();
+
+    // ⑥ 显示战斗结果
+    this.showBattleResult(attacker, defender, damage, isDead);
+  }
+
+  // ==========================================================
+  //  显示战斗结果（底部）
+  // ==========================================================
+  showBattleResult(attacker, defender, damage, isDead) {
+    if (isDead) {
+      this.infoLine1.setText(`${attacker.name} 击败了 ${defender.name}`);
+      this.infoLine1.setColor('#C0392B');
+
+      this.infoLine2.setText(`造成 ${damage} 点伤害 💥`);
+      this.infoLine2.setColor('#3a3a3a');
+
+      this.infoLine3.setText('');
+    } else {
+      this.infoLine1.setText(
+        `${attacker.name} 攻击 ${defender.name}，造成 ${damage} 点伤害`
+      );
+      this.infoLine1.setColor('#3a3a3a');
+
+      this.infoLine2.setText(`${defender.name} HP：${defender.hp}/${defender.maxHp}`);
+      this.infoLine2.setColor('#C0392B');
+
+      this.infoLine3.setText('');
     }
   }
 
@@ -410,11 +619,16 @@ export default class MainScene extends Phaser.Scene {
   }
 
   // ==========================================================
-  //  选中我方单位：保存引用 + 计算并绘制移动范围
+  //  选中我方单位：计算并绘制移动范围，清除攻击范围
   // ==========================================================
   selectUnit(unit) {
     this.selectedUnit = unit;
     this.selectedMoveCells = this.calculateMoveRange(unit);
+    this.selectedAttackCells = null;   // 换单位时清除攻击范围
+
+    // 清除攻击相关显示
+    this.clearAttackHighlights();
+    this.clearAttackTargetMarkers();
 
     // 画光环 + 移动范围
     this.clearUnitHighlight();
@@ -423,17 +637,22 @@ export default class MainScene extends Phaser.Scene {
   }
 
   // ==========================================================
-  //  取消选中：清除所有选中状态
+  //  取消选中：清除所有选中 + 移动 + 攻击状态
   // ==========================================================
   deselectUnit() {
     this.selectedUnit = null;
     this.selectedMoveCells = null;
+    this.selectedAttackCells = null;
     this.clearUnitHighlight();
     this.clearMoveHighlights();
+    this.clearAttackHighlights();
+    this.clearAttackTargetMarkers();
   }
 
   // ==========================================================
-  //  执行移动：更新坐标 → 重绘单位 → 清除选中 → 显示结果
+  //  执行移动 → 进入攻击阶段
+  //
+  //  流程：更新坐标 → 重绘 → 清除移动范围 → 显示攻击范围
   // ==========================================================
   moveSelectedUnitTo(col, row) {
     const unit = this.selectedUnit;
@@ -442,17 +661,25 @@ export default class MainScene extends Phaser.Scene {
     unit.col = col;
     unit.row = row;
 
-    // ② 重绘所有单位（清除旧的 + 在新位置画）
+    // ② 重绘所有单位（清除旧图形 + 在新位置画）
     this.clearUnitHighlight();
     this.drawUnits();
 
-    // ③ 清除选中状态
-    this.selectedUnit = null;
+    // ③ 清除移动范围
     this.selectedMoveCells = null;
     this.clearMoveHighlights();
 
-    // ④ 底部显示移动结果
+    // ④ 显示移动结果
     this.showMoveResult(unit, col, row);
+
+    // ⑤ 进入攻击阶段：计算并显示攻击范围
+    this.selectedAttackCells = this.calculateAttackRange(unit);
+    this.drawAttackRange(this.selectedAttackCells);
+    this.highlightAttackTargets(unit, this.selectedAttackCells);
+
+    // ⑥ 底部攻击提示
+    this.infoLine2.setText('请选择攻击目标，或点击空格结束');
+    this.infoLine2.setColor('#8a8a8a');
   }
 
   // ==========================================================
@@ -506,11 +733,12 @@ export default class MainScene extends Phaser.Scene {
   // ==========================================================
   //  处理点击
   //
-  //  完整判断链：
-  //    我方单位      → 选中 + 光环 + 移动范围 + 信息
-  //    敌方单位      → 清除选中 + 仅显示信息
-  //    空格子（可行） → 执行移动
-  //    空格子（不可行）→ 显示坐标
+  //  完整判断链（从上到下依次判断）：
+  //    我方单位           → 选中 + 移动范围（清除攻击状态）
+  //    敌方单位（攻击范围内）→ 显示可攻击目标信息（暂不扣血）
+  //    敌方单位（攻击范围外）→ 仅显示敌方信息
+  //    空格子（可移动）     → 执行移动 → 自动进入攻击阶段
+  //    空格子（不可移动）   → 清除全部选中状态
   // ==========================================================
   handleClick(pointer) {
     const { col, row } = this.pixelToCell(pointer.x, pointer.y);
@@ -528,20 +756,28 @@ export default class MainScene extends Phaser.Scene {
     if (unit) {
       // ── 点击了单位 ──
       if (unit.side === 'player') {
-        // 我方 → 设为选中单位，显示移动范围
+        // 我方 → 重新选中，进入移动阶段
         this.selectUnit(unit);
         this.showUnitInfo(unit);
       } else {
-        // 敌方 → 不选中，不清除当前选中（方便观察敌方位置）
-        this.showUnitInfo(unit);
+        // 敌方 →
+        if (this.selectedUnit && this.selectedAttackCells
+            && this.isCellInAttackRange(col, row)) {
+          // 在攻击范围内 → 执行攻击！
+          this.attackUnit(this.selectedUnit, unit);
+        } else {
+          // 不在攻击范围内 → 仅显示信息
+          this.showUnitInfo(unit);
+        }
       }
     } else {
       // ── 点击了空格子 ──
-      if (this.selectedUnit && this.isCellInMoveRange(col, row)) {
-        // 有选中单位，且目标格子可移动 → 执行移动！
+      if (this.selectedUnit && this.selectedMoveCells
+          && this.isCellInMoveRange(col, row)) {
+        // 有选中单位 且 在移动范围内 → 执行移动（会进入攻击阶段）
         this.moveSelectedUnitTo(col, row);
       } else {
-        // 不可移动的格子 → 清除选中，显示坐标
+        // 不在移动范围 或 没有选中单位 → 全部清除
         this.deselectUnit();
         this.showCellInfo(col, row);
       }
@@ -561,7 +797,7 @@ export default class MainScene extends Phaser.Scene {
     }).setOrigin(0.5);
 
     // 当前阶段
-    this.add.text(180, 75, '阶段：单位移动测试', {
+    this.add.text(180, 75, '阶段：攻击战斗测试', {
       fontFamily: '"Microsoft YaHei", "PingFang SC", sans-serif',
       fontSize: '14px',
       color: '#8a7a6a',
