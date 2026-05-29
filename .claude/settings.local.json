@@ -3,7 +3,10 @@
     "allow": [
       "Bash(npm run *)",
       "Bash(curl -s \"http://127.0.0.1:5175/src/main.js\")",
-      "Bash(curl -s \"http://127.0.0.1:5175/src/scenes/MainScene.js\")"
+      "Bash(curl -s \"http://127.0.0.1:5175/src/scenes/MainScene.js\")",
+      "Bash(curl -s \"http://127.0.0.1:5176/src/scenes/MainScene.js\")",
+      "Bash(curl -s \"http://127.0.0.1:5176/\")",
+      "Bash(curl -s \"http://127.0.0.1:5177/src/scenes/MainScene.js\")"
     ]
   }
 }

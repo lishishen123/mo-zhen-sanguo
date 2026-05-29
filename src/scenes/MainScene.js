@@ -3,17 +3,17 @@ import * as Phaser from 'phaser';
 // ============================================================
 //  棋盘常量
 // ============================================================
-const COLS = 8;                // 棋盘列数
-const ROWS = 8;                // 棋盘行数
-const CELL_SIZE = 38;          // 每个格子的像素大小
-const GRID_X = 28;             // 棋盘左上角 X（使 304px 宽的棋盘在 360px 画布中居中）
-const GRID_Y = 160;            // 棋盘左上角 Y
+const COLS = 8;
+const ROWS = 8;
+const CELL_SIZE = 38;
+const GRID_X = 28;
+const GRID_Y = 160;
 
 // ============================================================
 //  格子类型
 // ============================================================
-const TILE_NORMAL = 0;         // 平地（可通行）
-const TILE_BLOCK  = 1;         // 障碍物（不可通行）
+const TILE_NORMAL = 0;
+const TILE_BLOCK  = 1;
 
 // ============================================================
 //  配色
@@ -23,6 +23,19 @@ const COLOR_BLOCK     = 0x7A6B5B;   // 深水墨色（障碍物）
 const COLOR_LINE      = 0xC4B5A5;   // 浅墨色（格子线）
 const COLOR_HIGHLIGHT = 0xFF6B35;   // 高亮边框
 const COLOR_SEPARATOR = 0xC4B5A5;   // 分隔线
+const COLOR_PLAYER    = 0x4A90D9;   // 青蓝色（我方）
+const COLOR_ENEMY     = 0xC0392B;   // 暗红色（敌方）
+const COLOR_HP_BG     = 0x555555;   // 血条底色
+const COLOR_HP_HIGH   = 0x4CAF50;   // 血条高（>50%）
+const COLOR_HP_MID    = 0xFF9800;   // 血条中（25~50%）
+const COLOR_HP_LOW       = 0xF44336;   // 血条低（<25%）
+const COLOR_MOVE_RANGE   = 0x4DD0E1;   // 淡青色（可移动范围）
+const COLOR_MOVE_BORDER  = 0x26C6DA;   // 移动范围边框
+
+// ============================================================
+//  单位圆半径
+// ============================================================
+const UNIT_RADIUS = 14;
 
 
 export default class MainScene extends Phaser.Scene {
@@ -32,7 +45,6 @@ export default class MainScene extends Phaser.Scene {
 
   // ==========================================================
   //  初始化地图数据
-  //  0 = 平地（可通行）  1 = 障碍物（不可通行）
   // ==========================================================
   initMapData() {
     this.mapData = [
@@ -46,12 +58,86 @@ export default class MainScene extends Phaser.Scene {
       [0, 0, 0, 0, 0, 0, 0, 0],
     ];
 
-    this.selectedCol = -1;     // 当前选中列，-1 表示未选中
-    this.selectedRow = -1;     // 当前选中行
+    this.selectedCol = -1;
+    this.selectedRow = -1;
   }
 
   // ==========================================================
-  //  计算格子在画布上的像素坐标
+  //  初始化单位数据
+  //  每个单位：name side col row hp maxHp atk def move range label
+  // ==========================================================
+  initUnits() {
+    this.units = [
+      // ── 我方 ──
+      {
+        id: 'shaoye',
+        name: '少将军',
+        side: 'player',
+        col: 1, row: 6,
+        hp: 24, maxHp: 24,
+        atk: 7, def: 3,
+        move: 3, range: 1,
+        label: '将',
+      },
+      {
+        id: 'bowman',
+        name: '青衣弓手',
+        side: 'player',
+        col: 3, row: 6,
+        hp: 16, maxHp: 16,
+        atk: 6, def: 1,
+        move: 3, range: 2,
+        label: '弓',
+      },
+      {
+        id: 'shield',
+        name: '重盾卫',
+        side: 'player',
+        col: 5, row: 6,
+        hp: 30, maxHp: 30,
+        atk: 5, def: 5,
+        move: 2, range: 1,
+        label: '盾',
+      },
+
+      // ── 敌方 ──
+      {
+        id: 'enemy_sword',
+        name: '敌军刀兵',
+        side: 'enemy',
+        col: 1, row: 1,
+        hp: 18, maxHp: 18,
+        atk: 5, def: 2,
+        move: 2, range: 1,
+        label: '刀',
+      },
+      {
+        id: 'enemy_bow',
+        name: '敌军弓兵',
+        side: 'enemy',
+        col: 6, row: 1,
+        hp: 14, maxHp: 14,
+        atk: 5, def: 1,
+        move: 2, range: 2,
+        label: '弓',
+      },
+      {
+        id: 'enemy_boss',
+        name: '敌军小头目',
+        side: 'enemy',
+        col: 4, row: 3,
+        hp: 24, maxHp: 24,
+        atk: 6, def: 3,
+        move: 2, range: 1,
+        label: '头',
+      },
+    ];
+
+    this.selectedUnit = null;   // 当前选中的单位（点击时设置）
+  }
+
+  // ==========================================================
+  //  像素 ↔ 格子 转换
   // ==========================================================
   cellToPixel(col, row) {
     return {
@@ -60,9 +146,6 @@ export default class MainScene extends Phaser.Scene {
     };
   }
 
-  // ==========================================================
-  //  根据像素坐标反查格子行列（点击时使用）
-  // ==========================================================
   pixelToCell(px, py) {
     return {
       col: Math.floor((px - GRID_X) / CELL_SIZE),
@@ -71,10 +154,27 @@ export default class MainScene extends Phaser.Scene {
   }
 
   // ==========================================================
-  //  判断某个格子是否在棋盘范围内
+  //  格子中心像素坐标（放单位用）
+  // ==========================================================
+  cellCenter(col, row) {
+    return {
+      cx: GRID_X + col * CELL_SIZE + CELL_SIZE / 2,
+      cy: GRID_Y + row * CELL_SIZE + CELL_SIZE / 2,
+    };
+  }
+
+  // ==========================================================
+  //  边界检查
   // ==========================================================
   isInBounds(col, row) {
     return col >= 0 && col < COLS && row >= 0 && row < ROWS;
+  }
+
+  // ==========================================================
+  //  查找某个格子上是否有单位（返回单位对象，没有则为 null）
+  // ==========================================================
+  getUnitAtCell(col, row) {
+    return this.units.find(u => u.col === col && u.row === row) || null;
   }
 
   // ==========================================================
@@ -82,24 +182,17 @@ export default class MainScene extends Phaser.Scene {
   // ==========================================================
   drawCell(graphics, col, row, tileType) {
     const { x, y } = this.cellToPixel(col, row);
-
-    // ① 填充：障碍物深色，平地浅色
     graphics.fillStyle(tileType === TILE_BLOCK ? COLOR_BLOCK : COLOR_NORMAL);
     graphics.fillRect(x, y, CELL_SIZE, CELL_SIZE);
-
-    // ② 边框：浅墨色细线
     graphics.lineStyle(1, COLOR_LINE);
     graphics.strokeRect(x, y, CELL_SIZE, CELL_SIZE);
   }
 
   // ==========================================================
-  //  绘制完整棋盘（使用 Graphics 逐格绘制）
+  //  绘制完整棋盘
   // ==========================================================
   drawBoard() {
-    // 如果之前有棋盘，先销毁再重建（保证重绘干净）
-    if (this.boardGraphics) {
-      this.boardGraphics.destroy();
-    }
+    if (this.boardGraphics) this.boardGraphics.destroy();
     this.boardGraphics = this.add.graphics();
 
     for (let row = 0; row < ROWS; row++) {
@@ -110,44 +203,291 @@ export default class MainScene extends Phaser.Scene {
   }
 
   // ==========================================================
-  //  高亮某个格子（粗边框）
+  //  高亮格子（粗边框）
   // ==========================================================
   highlightCell(col, row) {
-    // 清除旧的高亮
-    if (this.highlightGraphics) {
-      this.highlightGraphics.destroy();
-    }
+    if (this.highlightGraphics) this.highlightGraphics.destroy();
     this.highlightGraphics = this.add.graphics();
 
     const { x, y } = this.cellToPixel(col, row);
-
-    // 在格子内部画 3px 粗边框，以免压到相邻格子
     this.highlightGraphics.lineStyle(3, COLOR_HIGHLIGHT);
     this.highlightGraphics.strokeRect(x + 2, y + 2, CELL_SIZE - 4, CELL_SIZE - 4);
   }
 
   // ==========================================================
-  //  处理点击：定位格子 → 高亮 → 更新底部文字
+  //  清除高亮
+  // ==========================================================
+  clearHighlight() {
+    if (this.highlightGraphics) {
+      this.highlightGraphics.destroy();
+      this.highlightGraphics = null;
+    }
+  }
+
+  // ==========================================================
+  //  判断格子是否可以行走（不障碍、不越界、无单位）
+  // ==========================================================
+  isWalkableCell(col, row) {
+    // ① 越界检查
+    if (!this.isInBounds(col, row)) return false;
+
+    // ② 障碍物不能走
+    if (this.mapData[row][col] === TILE_BLOCK) return false;
+
+    // ③ 有单位占据的格子不能走（包括敌我双方）
+    if (this.getUnitAtCell(col, row)) return false;
+
+    return true;
+  }
+
+  // ==========================================================
+  //  BFS 广度优先搜索 —— 计算单位可移动范围
+  //
+  //  思路：
+  //  从单位所在格子出发，每次向上下左右走一步。
+  //  用队列实现：取出队首 → 向四个方向扩展 → 能走的格子入队。
+  //  走过的格子做标记，避免重复。
+  //  距离超过 unit.move 时停止。
+  // ==========================================================
+  calculateMoveRange(unit) {
+    const reachable = [];                           // 最终可到达的格子列表
+    const visited = new Set();                       // 已访问集合（"col,row" 字符串）
+    const queue = [{ col: unit.col, row: unit.row, dist: 0 }];
+    visited.add(`${unit.col},${unit.row}`);
+
+    // 四个方向：右、左、下、上
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+
+    while (queue.length > 0) {
+      const { col, row, dist } = queue.shift();
+
+      // 起始格子不算在可移动范围内（单位已经站在上面）
+      if (dist > 0) {
+        reachable.push({ col, row });
+      }
+
+      // 已经用尽移动力，不再继续扩展
+      if (dist >= unit.move) continue;
+
+      // 向四个方向尝试
+      for (const [dc, dr] of dirs) {
+        const nextCol = col + dc;
+        const nextRow = row + dr;
+        const key = `${nextCol},${nextRow}`;
+
+        if (!visited.has(key) && this.isWalkableCell(nextCol, nextRow)) {
+          visited.add(key);
+          queue.push({ col: nextCol, row: nextRow, dist: dist + 1 });
+        }
+      }
+    }
+
+    return reachable;
+  }
+
+  // ==========================================================
+  //  在棋盘上绘制可移动范围（淡青色半透明方块）
+  // ==========================================================
+  drawMoveRange(cells) {
+    // 先清除旧的移动范围
+    this.clearMoveHighlights();
+
+    if (cells.length === 0) return;
+
+    this.moveRangeGraphics = this.add.graphics();
+
+    for (const { col, row } of cells) {
+      const { x, y } = this.cellToPixel(col, row);
+
+      // 半透明填充
+      this.moveRangeGraphics.fillStyle(COLOR_MOVE_RANGE, 0.35);
+      this.moveRangeGraphics.fillRect(x + 1, y + 1, CELL_SIZE - 2, CELL_SIZE - 2);
+
+      // 边框
+      this.moveRangeGraphics.lineStyle(1, COLOR_MOVE_BORDER, 0.6);
+      this.moveRangeGraphics.strokeRect(x + 1, y + 1, CELL_SIZE - 2, CELL_SIZE - 2);
+    }
+  }
+
+  // ==========================================================
+  //  清除移动范围显示
+  // ==========================================================
+  clearMoveHighlights() {
+    if (this.moveRangeGraphics) {
+      this.moveRangeGraphics.destroy();
+      this.moveRangeGraphics = null;
+    }
+  }
+
+  // ==========================================================
+  //  绘制单个单位（圆 + 文字 + 血条）
+  // ==========================================================
+  drawUnit(graphics, unit) {
+    const { cx, cy } = this.cellCenter(unit.col, unit.row);
+
+    // ── 血条背景 ──
+    const barW = 24;
+    const barH = 3;
+    const barX = cx - barW / 2;
+    const barY = cy - UNIT_RADIUS - 7;
+    graphics.fillStyle(COLOR_HP_BG);
+    graphics.fillRect(barX, barY, barW, barH);
+
+    // ── 血条填充 ──
+    const ratio = unit.hp / unit.maxHp;
+    let hpColor;
+    if (ratio > 0.5) hpColor = COLOR_HP_HIGH;
+    else if (ratio > 0.25) hpColor = COLOR_HP_MID;
+    else hpColor = COLOR_HP_LOW;
+    graphics.fillStyle(hpColor);
+    graphics.fillRect(barX, barY, barW * ratio, barH);
+
+    // ── 单位圆 ──
+    const circleColor = unit.side === 'player' ? COLOR_PLAYER : COLOR_ENEMY;
+    graphics.fillStyle(circleColor);
+    graphics.fillCircle(cx, cy, UNIT_RADIUS);
+    graphics.lineStyle(1.5, 0x333333);
+    graphics.strokeCircle(cx, cy, UNIT_RADIUS);
+
+    // ── 文字标签（单独 Text 对象） ──
+    const label = this.add.text(cx, cy + 1, unit.label, {
+      fontFamily: '"Microsoft YaHei", "PingFang SC", sans-serif',
+      fontSize: '14px',
+      color: '#ffffff',
+      fontStyle: 'bold',
+    }).setOrigin(0.5);
+
+    return label;   // 返回 Text 引用，方便后续销毁
+  }
+
+  // ==========================================================
+  //  绘制所有单位
+  // ==========================================================
+  drawUnits() {
+    if (this.unitGraphics) this.unitGraphics.destroy();
+    if (this.unitLabels) {
+      this.unitLabels.forEach(t => t.destroy());
+    }
+
+    this.unitGraphics = this.add.graphics();
+    this.unitLabels = [];
+
+    for (const unit of this.units) {
+      const label = this.drawUnit(this.unitGraphics, unit);
+      this.unitLabels.push(label);
+    }
+  }
+
+  // ==========================================================
+  //  高亮选中的单位（外圈光环）
+  // ==========================================================
+  highlightUnit(unit) {
+    if (this.unitSelectGraphics) this.unitSelectGraphics.destroy();
+    this.unitSelectGraphics = this.add.graphics();
+
+    const { cx, cy } = this.cellCenter(unit.col, unit.row);
+    this.unitSelectGraphics.lineStyle(2.5, 0xFFD700);
+    this.unitSelectGraphics.strokeCircle(cx, cy, UNIT_RADIUS + 3);
+  }
+
+  // ==========================================================
+  //  清除单位选中光环
+  // ==========================================================
+  clearUnitHighlight() {
+    if (this.unitSelectGraphics) {
+      this.unitSelectGraphics.destroy();
+      this.unitSelectGraphics = null;
+    }
+  }
+
+  // ==========================================================
+  //  显示单位详细信息（底部）
+  // ==========================================================
+  showUnitInfo(unit) {
+    const sideName = unit.side === 'player' ? '我方' : '敌方';
+    const sideColor = unit.side === 'player' ? '#4A90D9' : '#C0392B';
+
+    // 第一行：名称 | 阵营 | HP
+    this.infoLine1.setText(
+      `${unit.name} | ${sideName} | HP ${unit.hp}/${unit.maxHp}`
+    );
+    this.infoLine1.setColor(sideColor);
+
+    // 第二行：攻防移距
+    this.infoLine2.setText(
+      `ATK ${unit.atk} | DEF ${unit.def} | MOVE ${unit.move} | RANGE ${unit.range}`
+    );
+    this.infoLine2.setColor('#3a3a3a');
+
+    // 第三行：位置
+    this.infoLine3.setText(`位置：(${unit.col}, ${unit.row})`);
+    this.infoLine3.setColor('#6a6a6a');
+  }
+
+  // ==========================================================
+  //  显示空格子坐标（底部）
+  // ==========================================================
+  showCellInfo(col, row) {
+    const tileName = this.mapData[row][col] === TILE_BLOCK ? '障碍' : '平地';
+
+    this.infoLine1.setText(`当前格子：${col}, ${row}（${tileName}）`);
+    this.infoLine1.setColor('#3a3a3a');
+
+    this.infoLine2.setText('');
+    this.infoLine3.setText('');
+  }
+
+  // ==========================================================
+  //  处理点击：优先判断单位 → 否则判断格子
+  //
+  //  点击逻辑：
+  //    我方单位 → 显示信息 + 光环 + 移动范围
+  //    敌方单位 → 显示信息 + 光环 + 清除移动范围
+  //    空格子   → 显示坐标 + 清除光环 + 清除移动范围
   // ==========================================================
   handleClick(pointer) {
     const { col, row } = this.pixelToCell(pointer.x, pointer.y);
-
-    // 点击在棋盘外 → 不做任何事
     if (!this.isInBounds(col, row)) return;
 
     this.selectedCol = col;
     this.selectedRow = row;
 
-    // 高亮选中格子
+    // ① 高亮单元格子
     this.highlightCell(col, row);
 
-    // 更新底部坐标文字
-    const tileName = this.mapData[row][col] === TILE_BLOCK ? '障碍' : '平地';
-    this.infoText.setText(`当前格子：${col}, ${row}（${tileName}）`);
+    // ② 查找该格子上的单位
+    const unit = this.getUnitAtCell(col, row);
+
+    if (unit) {
+      // ── 点击了单位 ──
+      this.selectedUnit = unit;
+
+      // 重新画单位光环
+      this.clearUnitHighlight();
+      this.highlightUnit(unit);
+
+      // 显示单位信息
+      this.showUnitInfo(unit);
+
+      // 关键分支：只有我方单位才显示移动范围
+      if (unit.side === 'player') {
+        const moveCells = this.calculateMoveRange(unit);
+        this.drawMoveRange(moveCells);
+      } else {
+        // 敌方单位 → 不显示移动范围
+        this.clearMoveHighlights();
+      }
+    } else {
+      // ── 点击了空格子 ──
+      this.selectedUnit = null;
+      this.clearUnitHighlight();
+      this.clearMoveHighlights();
+      this.showCellInfo(col, row);
+    }
   }
 
   // ==========================================================
-  //  顶部 UI：关卡名 + 阶段 + 分隔线
+  //  顶部 UI
   // ==========================================================
   createTopUI() {
     // 关卡名
@@ -159,7 +499,7 @@ export default class MainScene extends Phaser.Scene {
     }).setOrigin(0.5);
 
     // 当前阶段
-    this.add.text(180, 75, '阶段：地图测试', {
+    this.add.text(180, 75, '阶段：移动范围测试', {
       fontFamily: '"Microsoft YaHei", "PingFang SC", sans-serif',
       fontSize: '14px',
       color: '#8a7a6a',
@@ -172,52 +512,80 @@ export default class MainScene extends Phaser.Scene {
   }
 
   // ==========================================================
-  //  底部 UI：提示 + 当前格子坐标
+  //  底部 UI：三行信息 + 图例
   // ==========================================================
   createBottomUI() {
-    // 提示文字
-    this.add.text(180, 500, '点击棋盘格子查看坐标', {
+    // 信息行 1（单位名 / 格子坐标）
+    this.infoLine1 = this.add.text(180, 486, '点击棋盘查看坐标或单位', {
       fontFamily: '"Microsoft YaHei", "PingFang SC", sans-serif',
-      fontSize: '13px',
+      fontSize: '14px',
       color: '#8a8a8a',
     }).setOrigin(0.5);
 
-    // 坐标显示（保存引用，点击时更新）
-    this.infoText = this.add.text(180, 530, '当前格子：—', {
+    // 信息行 2（属性数值）
+    this.infoLine2 = this.add.text(180, 512, '', {
       fontFamily: '"Microsoft YaHei", "PingFang SC", sans-serif',
-      fontSize: '16px',
+      fontSize: '13px',
       color: '#3a3a3a',
     }).setOrigin(0.5);
+
+    // 信息行 3（位置）
+    this.infoLine3 = this.add.text(180, 536, '', {
+      fontFamily: '"Microsoft YaHei", "PingFang SC", sans-serif',
+      fontSize: '13px',
+      color: '#6a6a6a',
+    }).setOrigin(0.5);
+
+    // ── 图例 ──
+    this.createLegend();
   }
 
   // ==========================================================
-  //  图例：右下角小色块说明
+  //  图例
   // ==========================================================
   createLegend() {
-    const lx = 240;
-    const ly = 580;
+    const lx = 80;
+    const ly = 578;
 
-    // 平地色块
+    // 我方
     const g1 = this.add.graphics();
-    g1.fillStyle(COLOR_NORMAL);
-    g1.fillRect(lx, ly, 12, 12);
-    g1.lineStyle(1, COLOR_LINE);
-    g1.strokeRect(lx, ly, 12, 12);
-
-    this.add.text(lx + 18, ly + 6, '平地', {
+    g1.fillStyle(COLOR_PLAYER);
+    g1.fillCircle(lx, ly, 6);
+    this.add.text(lx + 12, ly, '我方', {
       fontFamily: '"Microsoft YaHei", sans-serif',
       fontSize: '12px',
       color: '#6a6a6a',
     }).setOrigin(0, 0.5);
 
-    // 障碍物色块
+    // 敌方
     const g2 = this.add.graphics();
-    g2.fillStyle(COLOR_BLOCK);
-    g2.fillRect(lx + 56, ly, 12, 12);
-    g2.lineStyle(1, COLOR_LINE);
-    g2.strokeRect(lx + 56, ly, 12, 12);
+    g2.fillStyle(COLOR_ENEMY);
+    g2.fillCircle(lx + 60, ly, 6);
+    this.add.text(lx + 72, ly, '敌方', {
+      fontFamily: '"Microsoft YaHei", sans-serif',
+      fontSize: '12px',
+      color: '#6a6a6a',
+    }).setOrigin(0, 0.5);
 
-    this.add.text(lx + 74, ly + 6, '障碍', {
+    // 平地
+    const g3 = this.add.graphics();
+    g3.fillStyle(COLOR_NORMAL);
+    g3.fillRect(lx + 120, ly - 5, 10, 10);
+    g3.lineStyle(1, COLOR_LINE);
+    g3.strokeRect(lx + 120, ly - 5, 10, 10);
+    this.add.text(lx + 136, ly, '平地', {
+      fontFamily: '"Microsoft YaHei", sans-serif',
+      fontSize: '12px',
+      color: '#6a6a6a',
+    }).setOrigin(0, 0.5);
+
+    // 障碍
+    const g4 = this.add.graphics();
+    g4.fillStyle(COLOR_BLOCK);
+    g4.fillRect(lx + 170, ly - 5, 10, 10);
+    g4.lineStyle(1, COLOR_LINE);
+    g4.strokeRect(lx + 170, ly - 5, 10, 10);
+    this.add.text(lx + 186, ly, '障碍', {
       fontFamily: '"Microsoft YaHei", sans-serif',
       fontSize: '12px',
       color: '#6a6a6a',
@@ -225,24 +593,22 @@ export default class MainScene extends Phaser.Scene {
   }
 
   // ==========================================================
-  //  ╔══════════════════════════════════════════════════════╗
-  //  ║  场景主入口  create()                                 ║
-  //  ╚══════════════════════════════════════════════════════╝
+  //  场景主入口
   // ==========================================================
   create() {
-    // 背景色
     this.cameras.main.setBackgroundColor('#F5F0E1');
 
-    // ① 初始化地图数据
+    // ① 初始化数据
     this.initMapData();
+    this.initUnits();
 
-    // ② 绘制棋盘
+    // ② 绘制
     this.drawBoard();
+    this.drawUnits();
 
-    // ③ 创建 UI
+    // ③ UI
     this.createTopUI();
     this.createBottomUI();
-    this.createLegend();
 
     // ④ 监听点击
     this.input.on('pointerdown', (pointer) => this.handleClick(pointer));
