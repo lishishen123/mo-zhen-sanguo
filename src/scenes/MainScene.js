@@ -34,6 +34,7 @@ const COLOR_MOVE_BORDER    = 0x26C6DA;   // 移动范围边框
 const COLOR_ATTACK_RANGE   = 0xFFCDD2;   // 淡红色（攻击范围）
 const COLOR_ATTACK_BORDER  = 0xE57373;   // 攻击范围边框
 const COLOR_ATTACK_TARGET  = 0xFF4444;   // 可攻击目标标记
+const COLOR_ACTED          = 0x9E9E9E;   // 已行动单位灰色
 
 // ============================================================
 //  单位圆半径
@@ -135,6 +136,11 @@ export default class MainScene extends Phaser.Scene {
         label: '头',
       },
     ];
+
+    // 给所有单位添加 hasActed 标记
+    for (const u of this.units) {
+      u.hasActed = false;
+    }
 
     this.selectedUnit = null;        // 当前选中的单位
     this.selectedMoveCells = null;   // 当前选中单位的可移动格子列表
@@ -501,7 +507,8 @@ export default class MainScene extends Phaser.Scene {
       this.removeDeadUnit(defender);
     }
 
-    // ④ 重绘单位（HP 条更新 / 死亡单位消失）
+    // ④ 标记攻击者已行动 + 重绘（攻击者变灰 + 防御者扣血）
+    this.markUnitActed(attacker);
     this.clearUnitHighlight();
     this.drawUnits();
 
@@ -560,8 +567,10 @@ export default class MainScene extends Phaser.Scene {
     graphics.fillStyle(hpColor);
     graphics.fillRect(barX, barY, barW * ratio, barH);
 
-    // ── 单位圆 ──
-    const circleColor = unit.side === 'player' ? COLOR_PLAYER : COLOR_ENEMY;
+    // ── 单位圆（已行动 → 灰色）──
+    const circleColor = unit.hasActed
+      ? COLOR_ACTED
+      : (unit.side === 'player' ? COLOR_PLAYER : COLOR_ENEMY);
     graphics.fillStyle(circleColor);
     graphics.fillCircle(cx, cy, UNIT_RADIUS);
     graphics.lineStyle(1.5, 0x333333);
@@ -623,17 +632,24 @@ export default class MainScene extends Phaser.Scene {
   // ==========================================================
   selectUnit(unit) {
     this.selectedUnit = unit;
-    this.selectedMoveCells = this.calculateMoveRange(unit);
-    this.selectedAttackCells = null;   // 换单位时清除攻击范围
+    this.selectedAttackCells = null;
 
     // 清除攻击相关显示
     this.clearAttackHighlights();
     this.clearAttackTargetMarkers();
 
-    // 画光环 + 移动范围
-    this.clearUnitHighlight();
-    this.highlightUnit(unit);
-    this.drawMoveRange(this.selectedMoveCells);
+    if (unit.hasActed) {
+      // 已行动 → 不显示移动范围，不画光环
+      this.selectedMoveCells = null;
+      this.clearUnitHighlight();
+      this.clearMoveHighlights();
+    } else {
+      // 未行动 → 正常显示移动范围和光环
+      this.selectedMoveCells = this.calculateMoveRange(unit);
+      this.clearUnitHighlight();
+      this.highlightUnit(unit);
+      this.drawMoveRange(this.selectedMoveCells);
+    }
   }
 
   // ==========================================================
@@ -650,36 +666,66 @@ export default class MainScene extends Phaser.Scene {
   }
 
   // ==========================================================
-  //  执行移动 → 进入攻击阶段
-  //
-  //  流程：更新坐标 → 重绘 → 清除移动范围 → 显示攻击范围
+  //  标记单位已行动 + 重绘（变灰色）
   // ==========================================================
-  moveSelectedUnitTo(col, row) {
-    const unit = this.selectedUnit;
+  markUnitActed(unit) {
+    unit.hasActed = true;
+  }
 
-    // ① 更新单位坐标
-    unit.col = col;
-    unit.row = row;
-
-    // ② 重绘所有单位（清除旧图形 + 在新位置画）
+  // ==========================================================
+  //  放弃攻击，结束本次行动
+  // ==========================================================
+  endActionWithoutAttack(unit) {
+    // ① 标记已行动 + 重绘（变灰）
+    this.markUnitActed(unit);
     this.clearUnitHighlight();
     this.drawUnits();
 
-    // ③ 清除移动范围
+    // ② 清除所有选中状态
+    this.deselectUnit();
+
+    // ③ 底部提示
+    this.infoLine1.setText(`${unit.name} 结束行动`);
+    this.infoLine1.setColor('#3a3a3a');
+    this.infoLine2.setText('');
+    this.infoLine3.setText('');
+  }
+
+  // ==========================================================
+  //  进入攻击阶段（移动后 / 原地待命 共用）
+  //
+  //  清除移动范围 → 计算攻击范围 → 标记可攻击目标 → 提示文字
+  // ==========================================================
+  enterAttackPhase(unit, message) {
+    // 清除移动范围
     this.selectedMoveCells = null;
     this.clearMoveHighlights();
 
-    // ④ 显示移动结果
-    this.showMoveResult(unit, col, row);
-
-    // ⑤ 进入攻击阶段：计算并显示攻击范围
+    // 计算并绘制攻击范围
     this.selectedAttackCells = this.calculateAttackRange(unit);
     this.drawAttackRange(this.selectedAttackCells);
     this.highlightAttackTargets(unit, this.selectedAttackCells);
 
-    // ⑥ 底部攻击提示
-    this.infoLine2.setText('请选择攻击目标，或点击空格结束');
+    // 底部提示
+    this.infoLine2.setText(message);
     this.infoLine2.setColor('#8a8a8a');
+  }
+
+  // ==========================================================
+  //  执行移动 → 进入攻击阶段
+  // ==========================================================
+  moveSelectedUnitTo(col, row) {
+    const unit = this.selectedUnit;
+
+    // ① 更新坐标 + 重绘
+    unit.col = col;
+    unit.row = row;
+    this.clearUnitHighlight();
+    this.drawUnits();
+
+    // ② 显示移动结果 + 进入攻击阶段
+    this.showMoveResult(unit, col, row);
+    this.enterAttackPhase(unit, '请选择攻击目标，或点击空格结束');
   }
 
   // ==========================================================
@@ -734,11 +780,14 @@ export default class MainScene extends Phaser.Scene {
   //  处理点击
   //
   //  完整判断链（从上到下依次判断）：
-  //    我方单位           → 选中 + 移动范围（清除攻击状态）
-  //    敌方单位（攻击范围内）→ 显示可攻击目标信息（暂不扣血）
-  //    敌方单位（攻击范围外）→ 仅显示敌方信息
-  //    空格子（可移动）     → 执行移动 → 自动进入攻击阶段
-  //    空格子（不可移动）   → 清除全部选中状态
+  //    我方已行动单位       → 仅查看信息 + 提示
+  //    我方未行动同一单位   → 原地进入攻击阶段
+  //    我方未行动不同单位   → 切换选中 + 移动范围
+  //    敌方（攻击范围内）   → 执行攻击 → 标记已行动
+  //    敌方（攻击范围外）   → 仅显示信息
+  //    空格（可移动）       → 执行移动 → 进入攻击阶段
+  //    空格（攻击阶段）     → 放弃攻击，结束行动
+  //    空格（其他）         → 清除全部
   // ==========================================================
   handleClick(pointer) {
     const { col, row } = this.pixelToCell(pointer.x, pointer.y);
@@ -756,14 +805,26 @@ export default class MainScene extends Phaser.Scene {
     if (unit) {
       // ── 点击了单位 ──
       if (unit.side === 'player') {
-        // 我方 → 重新选中，进入移动阶段
-        this.selectUnit(unit);
-        this.showUnitInfo(unit);
+        // 我方 →
+        if (unit.hasActed) {
+          // 已行动 → 只能查看信息，不可操作
+          this.deselectUnit();
+          this.showUnitInfo(unit);
+          this.infoLine2.setText('该单位本回合已行动');
+          this.infoLine2.setColor('#8a8a8a');
+        } else if (this.selectedUnit === unit) {
+          // 未行动 + 同一单位 → 原地进入攻击阶段
+          this.enterAttackPhase(unit, `${unit.name} 原地待命，请选择攻击目标`);
+        } else {
+          // 未行动 + 不同单位 → 切换选中，进入移动阶段
+          this.selectUnit(unit);
+          this.showUnitInfo(unit);
+        }
       } else {
         // 敌方 →
         if (this.selectedUnit && this.selectedAttackCells
             && this.isCellInAttackRange(col, row)) {
-          // 在攻击范围内 → 执行攻击！
+          // 在攻击范围内 → 执行攻击（会标记攻击者已行动）
           this.attackUnit(this.selectedUnit, unit);
         } else {
           // 不在攻击范围内 → 仅显示信息
@@ -774,10 +835,13 @@ export default class MainScene extends Phaser.Scene {
       // ── 点击了空格子 ──
       if (this.selectedUnit && this.selectedMoveCells
           && this.isCellInMoveRange(col, row)) {
-        // 有选中单位 且 在移动范围内 → 执行移动（会进入攻击阶段）
+        // 在移动范围内 → 执行移动（会进入攻击阶段）
         this.moveSelectedUnitTo(col, row);
+      } else if (this.selectedUnit && this.selectedAttackCells) {
+        // 攻击阶段点击空格 → 放弃攻击，结束行动
+        this.endActionWithoutAttack(this.selectedUnit);
       } else {
-        // 不在移动范围 或 没有选中单位 → 全部清除
+        // 其他情况 → 清除全部选中
         this.deselectUnit();
         this.showCellInfo(col, row);
       }
@@ -797,7 +861,7 @@ export default class MainScene extends Phaser.Scene {
     }).setOrigin(0.5);
 
     // 当前阶段
-    this.add.text(180, 75, '阶段：攻击战斗测试', {
+    this.add.text(180, 75, '阶段：行动结束测试', {
       fontFamily: '"Microsoft YaHei", "PingFang SC", sans-serif',
       fontSize: '14px',
       color: '#8a7a6a',
