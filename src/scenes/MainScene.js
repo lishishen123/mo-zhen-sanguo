@@ -516,7 +516,8 @@ export default class MainScene extends Phaser.Scene {
   //  点击处理
   // ==========================================================
   handleClick(pointer) {
-    if (!this.battleStarted || this.currentTurn!=='player' || this.isGameOver) return;
+    // 防御：UI 未就绪 或 战斗未开始 或 非玩家回合 或 游戏结束 → 忽略
+    if (!this.battleStarted || !this.infoLine1 || this.currentTurn!=='player' || this.isGameOver) return;
     const {col,row}=this.pixelToCell(pointer.x,pointer.y);
     if (!this.isInBounds(col,row)) return;
     this.selectedCol=col; this.selectedRow=row; this.highlightCell(col,row);
