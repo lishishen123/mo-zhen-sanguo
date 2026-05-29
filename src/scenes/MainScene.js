@@ -133,7 +133,8 @@ export default class MainScene extends Phaser.Scene {
       },
     ];
 
-    this.selectedUnit = null;   // 当前选中的单位（点击时设置）
+    this.selectedUnit = null;       // 当前选中的单位
+    this.selectedMoveCells = null;  // 当前选中单位的可移动格子列表
   }
 
   // ==========================================================
@@ -238,6 +239,14 @@ export default class MainScene extends Phaser.Scene {
     if (this.getUnitAtCell(col, row)) return false;
 
     return true;
+  }
+
+  // ==========================================================
+  //  判断某个格子是否在当前单位的可移动范围内
+  // ==========================================================
+  isCellInMoveRange(col, row) {
+    if (!this.selectedMoveCells) return false;
+    return this.selectedMoveCells.some(c => c.col === col && c.row === row);
   }
 
   // ==========================================================
@@ -401,6 +410,63 @@ export default class MainScene extends Phaser.Scene {
   }
 
   // ==========================================================
+  //  选中我方单位：保存引用 + 计算并绘制移动范围
+  // ==========================================================
+  selectUnit(unit) {
+    this.selectedUnit = unit;
+    this.selectedMoveCells = this.calculateMoveRange(unit);
+
+    // 画光环 + 移动范围
+    this.clearUnitHighlight();
+    this.highlightUnit(unit);
+    this.drawMoveRange(this.selectedMoveCells);
+  }
+
+  // ==========================================================
+  //  取消选中：清除所有选中状态
+  // ==========================================================
+  deselectUnit() {
+    this.selectedUnit = null;
+    this.selectedMoveCells = null;
+    this.clearUnitHighlight();
+    this.clearMoveHighlights();
+  }
+
+  // ==========================================================
+  //  执行移动：更新坐标 → 重绘单位 → 清除选中 → 显示结果
+  // ==========================================================
+  moveSelectedUnitTo(col, row) {
+    const unit = this.selectedUnit;
+
+    // ① 更新单位坐标
+    unit.col = col;
+    unit.row = row;
+
+    // ② 重绘所有单位（清除旧的 + 在新位置画）
+    this.clearUnitHighlight();
+    this.drawUnits();
+
+    // ③ 清除选中状态
+    this.selectedUnit = null;
+    this.selectedMoveCells = null;
+    this.clearMoveHighlights();
+
+    // ④ 底部显示移动结果
+    this.showMoveResult(unit, col, row);
+  }
+
+  // ==========================================================
+  //  底部显示移动结果
+  // ==========================================================
+  showMoveResult(unit, col, row) {
+    this.infoLine1.setText(`${unit.name} 移动到：(${col}, ${row})`);
+    this.infoLine1.setColor('#3a3a3a');
+
+    this.infoLine2.setText('');
+    this.infoLine3.setText('');
+  }
+
+  // ==========================================================
   //  显示单位详细信息（底部）
   // ==========================================================
   showUnitInfo(unit) {
@@ -438,12 +504,13 @@ export default class MainScene extends Phaser.Scene {
   }
 
   // ==========================================================
-  //  处理点击：优先判断单位 → 否则判断格子
+  //  处理点击
   //
-  //  点击逻辑：
-  //    我方单位 → 显示信息 + 光环 + 移动范围
-  //    敌方单位 → 显示信息 + 光环 + 清除移动范围
-  //    空格子   → 显示坐标 + 清除光环 + 清除移动范围
+  //  完整判断链：
+  //    我方单位      → 选中 + 光环 + 移动范围 + 信息
+  //    敌方单位      → 清除选中 + 仅显示信息
+  //    空格子（可行） → 执行移动
+  //    空格子（不可行）→ 显示坐标
   // ==========================================================
   handleClick(pointer) {
     const { col, row } = this.pixelToCell(pointer.x, pointer.y);
@@ -460,29 +527,24 @@ export default class MainScene extends Phaser.Scene {
 
     if (unit) {
       // ── 点击了单位 ──
-      this.selectedUnit = unit;
-
-      // 重新画单位光环
-      this.clearUnitHighlight();
-      this.highlightUnit(unit);
-
-      // 显示单位信息
-      this.showUnitInfo(unit);
-
-      // 关键分支：只有我方单位才显示移动范围
       if (unit.side === 'player') {
-        const moveCells = this.calculateMoveRange(unit);
-        this.drawMoveRange(moveCells);
+        // 我方 → 设为选中单位，显示移动范围
+        this.selectUnit(unit);
+        this.showUnitInfo(unit);
       } else {
-        // 敌方单位 → 不显示移动范围
-        this.clearMoveHighlights();
+        // 敌方 → 不选中，不清除当前选中（方便观察敌方位置）
+        this.showUnitInfo(unit);
       }
     } else {
       // ── 点击了空格子 ──
-      this.selectedUnit = null;
-      this.clearUnitHighlight();
-      this.clearMoveHighlights();
-      this.showCellInfo(col, row);
+      if (this.selectedUnit && this.isCellInMoveRange(col, row)) {
+        // 有选中单位，且目标格子可移动 → 执行移动！
+        this.moveSelectedUnitTo(col, row);
+      } else {
+        // 不可移动的格子 → 清除选中，显示坐标
+        this.deselectUnit();
+        this.showCellInfo(col, row);
+      }
     }
   }
 
@@ -499,7 +561,7 @@ export default class MainScene extends Phaser.Scene {
     }).setOrigin(0.5);
 
     // 当前阶段
-    this.add.text(180, 75, '阶段：移动范围测试', {
+    this.add.text(180, 75, '阶段：单位移动测试', {
       fontFamily: '"Microsoft YaHei", "PingFang SC", sans-serif',
       fontSize: '14px',
       color: '#8a7a6a',
